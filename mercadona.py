@@ -80,7 +80,11 @@ def require_customer(config: dict) -> str:
     require_auth(config)
     customer_id = config.get("customer_id")
     if not customer_id:
-        click.echo("Customer ID missing. Re-authenticate: mercadona auth login", err=True)
+        click.echo(
+            "Customer ID missing. Re-authenticate: mercadona auth login "
+            "(or mercadona auth token if login is rejected)",
+            err=True,
+        )
         sys.exit(1)
     return str(customer_id)
 
@@ -244,6 +248,89 @@ def auth_login(email: str, password: str, postal_code: str | None):
 
     save_config(config)
     click.echo(f"Logged in as {email}" + (f" (customer {customer_id})" if customer_id else ""))
+
+
+@auth.command("token")
+@click.option("--token-file", default=None, help="Path to a file containing the JWT (defaults to stdin)")
+@click.option("--postal-code", default=None, help="Postal code to set warehouse (e.g. 28001)")
+def auth_token(token_file: str | None, postal_code: str | None):
+    """Install a JWT obtained from the web app (tienda.mercadona.es).
+
+    `auth login` can fail with "No valid credentials found" even with correct
+    credentials, because the API rejects direct password logins (the web flow
+    adds email/2FA verification). As a fallback, copy the access token (JWT)
+    the web app uses from your browser (DevTools → Application → Local Storage
+    → tienda.mercadona.es) into a file and install it here:
+
+        mercadona auth token --token-file jwt.txt --postal-code 28001
+    """
+    import base64
+    import time
+
+    if token_file:
+        token = Path(token_file).read_text().strip()
+    else:
+        token = click.get_text_stream("stdin").read().strip()
+    if not token:
+        click.echo("Empty token.", err=True)
+        sys.exit(1)
+
+    # Validate JWT structure and decode the payload
+    parts = token.split(".")
+    if len(parts) != 3:
+        click.echo("The provided value does not look like a JWT.", err=True)
+        sys.exit(1)
+    try:
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64))
+    except Exception:
+        click.echo("Could not decode the JWT payload.", err=True)
+        sys.exit(1)
+
+    exp = claims.get("exp")
+    if exp and exp < time.time():
+        click.echo("The JWT is expired. Get a fresh token from the browser.", err=True)
+        sys.exit(1)
+
+    customer_uuid = claims.get("customer_uuid")
+    config = load_config()
+    config["token"] = token
+    if customer_uuid:
+        # The API accepts the customer UUID in /customers/{id}/... paths
+        config["customer_id"] = customer_uuid
+        config["customer_uuid"] = customer_uuid
+    if claims.get("email"):
+        config["email"] = claims["email"]
+
+    # Optionally resolve warehouse first
+    if postal_code:
+        try:
+            auth_headers = {k: v for k, v in DEFAULT_HEADERS.items() if k != "x-version"}
+            auth_headers["Authorization"] = f"Bearer {token}"
+            resp = requests.put(
+                f"{BASE_URL}/postal-codes/actions/change-pc/",
+                json={"new_postal_code": postal_code},
+                headers=auth_headers,
+                timeout=10,
+            )
+            wh = resp.headers.get("x-customer-wh")
+            if wh:
+                config["warehouse"] = wh
+                config["postal_code"] = postal_code
+                click.echo(f"Warehouse set: {wh}")
+        except requests.RequestException as exc:
+            click.echo(f"Warning: could not resolve postal code ({exc})", err=True)
+
+    save_config(config)
+    click.echo("Token installed.")
+
+    # Verify against the cart endpoint
+    if customer_uuid:
+        try:
+            api_get(f"/customers/{customer_uuid}/cart/", config)
+            click.echo("Verification OK: cart endpoint reachable.")
+        except requests.RequestException as exc:
+            click.echo(f"Warning: token saved but cart verification failed ({exc}).", err=True)
 
 
 @auth.command("logout")

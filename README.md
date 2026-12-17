@@ -14,6 +14,7 @@ Browse the catalog, search products, manage your cart, review past orders, and a
 - [Quick Start](#quick-start)
 - [Authentication](#authentication)
   - [Login](#login)
+  - [Token Login](#token-login)
   - [Logout](#logout)
   - [Status](#status)
 - [Setting Your Postal Code](#setting-your-postal-code)
@@ -129,6 +130,35 @@ mercadona auth login --postal-code 46001
 | `--email`        | Mercadona account email (prompted if omitted) |
 | `--password`     | Account password (prompted if omitted, hidden input) |
 | `--postal-code`  | Postal code to resolve warehouse at login time |
+
+### Token Login
+
+`auth login` can fail with `Login failed: No valid credentials found` even with
+correct credentials: the API rejects direct password logins because the web flow
+adds email/2FA verification.
+
+As a fallback you can install the access token (JWT) that the web app uses.
+Grab it from your browser (DevTools → Application → Local Storage →
+`tienda.mercadona.es`), save it to a file, and run:
+
+```bash
+mercadona auth token --token-file jwt.txt --postal-code 46001
+```
+
+The command validates the JWT (structure and expiry), extracts the customer
+UUID from its claims, resolves the warehouse from the postal code if given,
+saves the config and verifies the cart endpoint. The token can also be piped
+via stdin: `type jwt.txt | mercadona auth token`.
+
+> Keep the token file private (it grants access to your account) and delete it
+> after installing.
+
+**Options:**
+
+| Option           | Description                                          |
+|------------------|------------------------------------------------------|
+| `--token-file`   | Path to a file containing the JWT (defaults to stdin) |
+| `--postal-code`  | Postal code to resolve warehouse at install time      |
 
 ### Logout
 
@@ -556,6 +586,15 @@ rm -rf ~/.mercadona
 
 Run `mercadona auth login` to authenticate. Account-related commands (orders, lists, cart) require a valid session.
 
+### Login failed: No valid credentials found
+
+The API rejects direct password logins (the web flow adds email/2FA
+verification). Use [Token Login](#token-login) instead:
+
+```bash
+mercadona auth token --token-file jwt.txt --postal-code 46001
+```
+
 ### Search returns no results
 
 The default search only scans categories whose names match your query. If your product lives in an unrelated category, use the `--all` flag:
@@ -570,6 +609,13 @@ If API calls start returning 401 errors, re-authenticate:
 
 ```bash
 mercadona auth login
+```
+
+If `auth login` is rejected, grab a fresh token from the browser and run
+[Token Login](#token-login):
+
+```bash
+mercadona auth token --token-file jwt.txt
 ```
 
 ### Products show different prices or availability
